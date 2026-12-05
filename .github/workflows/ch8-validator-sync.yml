@@ -5,6 +5,7 @@ name: ch-8 validator sync
 # (src/ch8-validate.mjs) must equal it too. Any drift fails the build.
 
 on:
+  workflow_dispatch:
   pull_request:
     paths: ['doctor.sh', 'lib/ch8-validate.mjs']
   push:
