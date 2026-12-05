@@ -1,0 +1,51 @@
+name: ch-8 validator sync
+
+# Gate: the validator pinned by doctor.sh (CH8_VALIDATOR_SHA) must equal
+# lib/ch8-validate.mjs in this repo, and the bot copy in vibecode-channels
+# (src/ch8-validate.mjs) must equal it too. Any drift fails the build.
+
+on:
+  pull_request:
+    paths: ['doctor.sh', 'lib/ch8-validate.mjs']
+  push:
+    branches: [main]
+    paths: ['doctor.sh', 'lib/ch8-validate.mjs']
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: pinned validator equals repo copy
+        shell: bash
+        run: |
+          pin=$(grep -m1 '^CH8_VALIDATOR_SHA=' doctor.sh | cut -d'"' -f2)
+          case "$pin" in
+            __SET_AT_RELEASE__|"") echo "::error file=doctor.sh::CH8_VALIDATOR_SHA not pinned"; exit 1 ;;
+          esac
+          git cat-file -e "$pin^{commit}" 2>/dev/null || { echo "::error::pinned SHA $pin not in this repo"; exit 1; }
+          if ! git show "$pin:lib/ch8-validate.mjs" | cmp -s - lib/ch8-validate.mjs; then
+            echo "::error file=doctor.sh::pinned $pin lib/ch8-validate.mjs differs from HEAD copy — update the pin when adopting a fix"; exit 1
+          fi
+          echo "pin $pin matches repo copy"
+
+      - name: bot copy equals repo copy
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.CHANNELS_READ_TOKEN }}
+        run: |
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::warning::CHANNELS_READ_TOKEN not set — skipping bot-copy check"; exit 0
+          fi
+          tmp=$(mktemp -d)
+          git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/vibe-code-tours/vibecode-channels.git" "$tmp/ch"
+          if ! cmp -s "$tmp/ch/src/ch8-validate.mjs" lib/ch8-validate.mjs; then
+            echo "::error::bot copy src/ch8-validate.mjs drifted from lib/ch8-validate.mjs"; exit 1
+          fi
+          echo "bot copy in sync"
