@@ -47,7 +47,7 @@ jobs:
           tmp=$(mktemp -d)
           # Token goes in a header, never in the URL or git config.
           auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+          GIT_TERMINAL_PROMPT=0 git -c "http.extraheader=Authorization: Basic $auth" \
             clone -q --depth 1 "https://github.com/vibe-code-tours/vibecode-channels.git" "$tmp/ch"
           if ! cmp -s "$tmp/ch/src/ch8-validate.mjs" lib/ch8-validate.mjs; then
             echo "::error::bot copy src/ch8-validate.mjs drifted from lib/ch8-validate.mjs"; exit 1
