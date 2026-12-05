@@ -45,7 +45,10 @@ jobs:
             echo "::warning::CHANNELS_READ_TOKEN not set — skipping bot-copy check"; exit 0
           fi
           tmp=$(mktemp -d)
-          git clone -q --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/vibe-code-tours/vibecode-channels.git" "$tmp/ch"
+          # Token goes in a header, never in the URL or git config.
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+            clone -q --depth 1 "https://github.com/vibe-code-tours/vibecode-channels.git" "$tmp/ch"
           if ! cmp -s "$tmp/ch/src/ch8-validate.mjs" lib/ch8-validate.mjs; then
             echo "::error::bot copy src/ch8-validate.mjs drifted from lib/ch8-validate.mjs"; exit 1
           fi
