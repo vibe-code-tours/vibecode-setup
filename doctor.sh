@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-07-26a"
+DOCTOR_VERSION="2026-12-05s"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1023,8 +1023,112 @@ if [ "$CHAPTER" = "ch-7" ]; then
   fi
 fi
 
+# Validator: lib/ch8-validate.mjs fetched at a pinned commit SHA (set at release).
+# Fail closed: unset SHA or fetch failure stops ch-8 checks.
+CH8_VALIDATOR_SHA="__SET_AT_RELEASE__"
+CH8_VALIDATOR=""
+ch8_validator_setup() {
+  if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
+  nmaj=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+  if [ "${nmaj:-0}" -lt 22 ]; then fail "ch-8 needs Node.js 22+ (found $(node -v 2>/dev/null))"; return 1; fi
+  case "$CH8_VALIDATOR_SHA" in __SET_AT_RELEASE__|"") fail "ch-8 validator not pinned in this doctor build — update doctor.sh"; return 1 ;; esac
+  CH8_VALIDATOR=$(mktemp "${TMPDIR:-/tmp}/ch8-validate.XXXXXX.mjs") || return 1
+  if ! curl -fsSL "https://raw.githubusercontent.com/vibe-code-tours/vibecode-setup/${CH8_VALIDATOR_SHA}/lib/ch8-validate.mjs" -o "$CH8_VALIDATOR"; then
+    fail "could not fetch ch-8 validator at $CH8_VALIDATOR_SHA — check network, retry"; rm -f "$CH8_VALIDATOR"; return 1
+  fi
+  return 0
+}
+# ---------- 6h. chapter 8 — blog post (PR to site repo) ----------
+# Rules mirror vibe-code-tours.github.io/src/lib/blog.mjs + scripts/validate-blog.mjs.
+# PR must: target repo WEBSITE_REPO_CH8, base branch main, authored by $GH_USER,
+# and add exactly one src/content/blog/<github>-<slug>.md (slug = lowercase a-z0-9-).
+CH8_PR=""; CH8_PR_STATE=fail; CH8_BLOG=fail; CH8_FILE=""
+WEBSITE_REPO_CH8="vibe-code-tours/vibe-code-tours.github.io"
+WEBSITE_BASE_CH8="main"
+if [ "$CHAPTER" = "ch-8" ]; then
+  say "Chapter 8 — blog post PR"; hr
+  if [ -z "$GH_USER" ]; then
+    fail "skipping ch-8 checks — gh not authed (run: gh auth login)"
+  else
+    # Candidate PRs by this student on the site repo, base must be main.
+    # PR must come from the student's own fork (<GH_USER>/vibe-code-tours.github.io), branch = head.
+    CH8_CANDS=$(gh pr list -R "$WEBSITE_REPO_CH8" --author "$GH_USER" --state all --limit 50 \
+      --base "$WEBSITE_BASE_CH8" --json number,url,state,headRefName,headRefOid,headRepositoryOwner,headRepository \
+      --jq ".[] | select(.headRepositoryOwner.login==\"$GH_USER\") | select(.headRepository.name==\"vibe-code-tours.github.io\") | \"\(.number)\t\(.url)\t\(.state)\t\(.headRefOid)\"" 2>/dev/null || true)
+    PR_NUM=""
+    if [ -z "$CH8_CANDS" ]; then
+      fail "no PR from your fork ($GH_USER/vibe-code-tours.github.io, branch → $WEBSITE_BASE_CH8) — open PR from your fork, then re-run"
+    else
+      # Pick the first candidate whose files contain a blog post named <github>-<slug>.md
+      while IFS=$'\t' read -r num url state head; do
+        [ -z "$num" ] && continue
+        files=$(gh pr view "$num" -R "$WEBSITE_REPO_CH8" --json files --jq '.files[].path' 2>/dev/null || true)
+        n_hit=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
+        hit=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -v "/_" | head -1 || true)
+        # Same rule as bot: skip PRs without exactly one blog file; newest qualifying wins.
+        if [ "${n_hit:-0}" -eq 1 ] && [ -n "$hit" ]; then PR_NUM="$num"; CH8_PR="$url"; CH8_FILE="$hit"; CH8_HEAD="$head"; CH8_STATE="$state"; break; fi
+      done <<< "$CH8_CANDS"
+      if [ -z "$PR_NUM" ]; then
+        fail "none of your PRs adds src/content/blog/<file>.md — check the branch/PR"
+      else
+        ok "blog PR: $CH8_PR ($CH8_STATE)"
+        CH8_PR_STATE=ok
+      fi
+    fi
+
+    if [ "$CH8_PR_STATE" = "ok" ]; then
+      ch8_bad=0
+      if ! ch8_validator_setup; then ch8_bad=1; fi
+      GH_LC=$(printf '%s' "$GH_USER" | tr '[:upper:]' '[:lower:]')
+      # Blog text pinned to the PR head SHA (not the branch name).
+      BLOG_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/$CH8_FILE?ref=$CH8_HEAD" \
+        -H "Accept: application/vnd.github.raw" 2>/dev/null || true)
+      if [ -z "$BLOG_BODY" ]; then fail "could not read blog file from PR head — retry"; ch8_bad=1; fi
+      # Filename must be exactly one blog file in the PR (no extra posts).
+      n_blog=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
+      [ "$n_blog" -eq 1 ] || { fail "PR adds $n_blog blog files — keep exactly one"; ch8_bad=1; }
+      CARD_PATH="src/content/builders/${GH_LC}.md"
+      CARD_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/$CARD_PATH?ref=$CH8_HEAD" -H "Accept: application/vnd.github.raw" 2>/dev/null || true)
+      # B6 input: github values of OTHER builder cards on main, lowercased.
+      # Listing/read failure is fatal (fail closed) — uniqueness cannot be proven.
+      b6_list=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders?ref=$WEBSITE_BASE_CH8" --jq '.[].name' 2>/dev/null) || { fail "could not verify builder card uniqueness on main — retry"; ch8_bad=1; b6_list=""; }
+      other_gh=""
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        case "$f" in _*|*.md) ;; *) continue ;; esac
+        [ "$(printf %s "$f" | tr A-Z a-z)" = "${GH_LC}.md" ] && continue
+        g=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders/$f?ref=$WEBSITE_BASE_CH8" -H "Accept: application/vnd.github.raw" 2>/dev/null) || { fail "could not read builder card $f on main — retry"; ch8_bad=1; continue; }
+        gg=$(printf '%s\n' "$g" | sed -n 's/^github: *//p' | head -1 | tr -d ' \r"' | tr A-Z a-z)
+        [ -n "$gg" ] && other_gh="${other_gh}${gg}"$'\n'
+      done <<< "$b6_list"
+      # Validator input (JSON). Blog text and card text are passed via env, not argv.
+      CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" CARD_TXT="$CARD_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="$other_gh" node -e '
+        const env = process.env;
+        const card = env.CARD_TXT ? env.CARD_TXT : null;
+        const others = env.OTHERS.split("\n").map((s) => s.trim()).filter(Boolean);
+        process.stdout.write(JSON.stringify({ github: env.GH_LC, filename: env.FILE_NAME, blog: env.BLOG_TXT, card, otherCardGithubs: others }));
+      ' 2>/dev/null) || { fail "could not build validator input (node)"; ch8_bad=1; CH8_JSON=""; }
+      if [ -n "$BLOG_BODY" ] && [ -n "$CH8_JSON" ] && [ -n "$CH8_VALIDATOR" ]; then
+        V_RC=0
+        V_OUT=$(printf '%s' "$CH8_JSON" | node "$CH8_VALIDATOR" 2>/dev/null) || V_RC=$?
+        if [ "$V_RC" -eq 0 ]; then ok "blog + builder card checks pass (validator $CH8_VALIDATOR_SHA)"
+        elif [ "$V_RC" -eq 1 ]; then
+          while IFS= read -r line; do [ -n "$line" ] && fail "$line"; done <<< "$V_OUT"; ch8_bad=1
+        else fail "validator error (exit $V_RC) — retry or report"; ch8_bad=1; fi
+      fi
+      [ -n "$CH8_VALIDATOR" ] && rm -f "$CH8_VALIDATOR"
+      [ "$ch8_bad" -eq 0 ] && CH8_BLOG=ok
+    fi
+  fi
+fi
+
 # ---------- 7. results JSON ----------
 # ch1 block only when actually run (ch-1); keeps it off the ch-0 card
+CH8_JSON=""
+if [ "$CHAPTER" = "ch-8" ]; then
+  CH8_JSON="  \"ch8\": { \"pr_url\": \"$CH8_PR\", \"pr_state\": \"$CH8_PR_STATE\", \"blog\": \"$CH8_BLOG\", \"file\": \"$CH8_FILE\" },
+"
+fi
 CH1_JSON=""
 if [ "$CHAPTER" = "ch-1" ]; then
   CH1_JSON="  \"ch1\": { \"profile\": \"$CH1_PROFILE\", \"pr_url\": \"$CH1_PR\", \"pr_state\": \"$CH1_PR_STATE\" },
@@ -1075,7 +1179,7 @@ cat > "$JSON" <<EOF
   },
   "gh": { "auth": "$GH_AUTH", "pr_probe": "$GH_PR" },
   "proxy_api": "$CL_API",
-${CH1_JSON}${CH2_JSON}${CH3_JSON}${CH4_JSON}${CH5_JSON}${CH6_JSON}${CH7_JSON}  "score": "$checks_pass/$checks_total"
+${CH1_JSON}${CH2_JSON}${CH3_JSON}${CH4_JSON}${CH5_JSON}${CH6_JSON}${CH7_JSON}${CH8_JSON}  "score": "$checks_pass/$checks_total"
 }
 EOF
 ok "results json: $JSON"
@@ -1272,6 +1376,10 @@ else
   fi
   if [ "$CHAPTER" = "ch-7" ]; then
     [ "$CH7_PEER" != "ok" ] && ch_fail=1
+  fi
+  if [ "$CHAPTER" = "ch-8" ]; then
+    [ "$CH8_PR_STATE" != "ok" ] && ch_fail=1
+    [ "$CH8_BLOG" != "ok" ] && ch_fail=1
   fi
   {
     echo "# ${CHAPTER} check — $(date -u '+%Y-%m-%d %H:%M UTC')"
