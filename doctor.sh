@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-05t"
+DOCTOR_VERSION="2026-12-05u"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1052,7 +1052,7 @@ if [ "$CHAPTER" = "ch-8" ]; then
   else
     # Candidate PRs by this student on the site repo, base must be main.
     # PR must come from the student's own fork (<GH_USER>/vibe-code-tours.github.io), branch = head.
-    CH8_CANDS=$(gh pr list -R "$WEBSITE_REPO_CH8" --author "$GH_USER" --state all --limit 50 \
+    CH8_CANDS=$(gh pr list -R "$WEBSITE_REPO_CH8" --author "$GH_USER" --state all --limit 100 \
       --base "$WEBSITE_BASE_CH8" --json number,url,state,headRefName,headRefOid,headRepositoryOwner,headRepository \
       --jq ".[] | select(.headRepositoryOwner.login==\"$GH_USER\") | select(.headRepository.name==\"vibe-code-tours.github.io\") | \"\(.number)\t\(.url)\t\(.state)\t\(.headRefOid)\"" 2>/dev/null || true)
     PR_NUM=""
