@@ -1,7 +1,8 @@
 name: ch-8 validator sync
 
-# Gate: the bot copy in vibecode-channels (src/ch8-validate.mjs) must equal
-# lib/ch8-validate.mjs on this repo's main. Doctor fetches main, so no pin.
+# Gate: the validator pinned by doctor.sh (CH8_VALIDATOR_SHA) must equal
+# lib/ch8-validate.mjs in this repo, and the bot copy in vibecode-channels
+# (src/ch8-validate.mjs) must equal it too. Any drift fails the build.
 
 on:
   workflow_dispatch:
@@ -21,6 +22,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: pinned validator equals repo copy
+        shell: bash
+        run: |
+          pin=$(grep -m1 '^CH8_VALIDATOR_SHA=' doctor.sh | cut -d'"' -f2)
+          case "$pin" in
+            __SET_AT_RELEASE__|"") echo "::error file=doctor.sh::CH8_VALIDATOR_SHA not pinned"; exit 1 ;;
+          esac
+          git cat-file -e "$pin^{commit}" 2>/dev/null || { echo "::error::pinned SHA $pin not in this repo"; exit 1; }
+          if ! git show "$pin:lib/ch8-validate.mjs" | cmp -s - lib/ch8-validate.mjs; then
+            echo "::error file=doctor.sh::pinned $pin lib/ch8-validate.mjs differs from HEAD copy — update the pin when adopting a fix"; exit 1
+          fi
+          echo "pin $pin matches repo copy"
 
       - name: bot copy equals repo copy
         shell: bash

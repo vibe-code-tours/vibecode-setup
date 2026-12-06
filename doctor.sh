@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-06c"
+DOCTOR_VERSION="2026-12-06d"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1023,16 +1023,18 @@ if [ "$CHAPTER" = "ch-7" ]; then
   fi
 fi
 
-# Validator: lib/ch8-validate.mjs fetched from main each run (same source as self-update).
-# Fail closed: fetch or syntax failure stops ch-8 checks.
+# Validator: lib/ch8-validate.mjs fetched at a pinned commit SHA (latest validator commit; CI checks it).
+# Fail closed: unset SHA or fetch failure stops ch-8 checks.
+CH8_VALIDATOR_SHA="e9911472e720ea25c061ea6631b26c8739bd20e2"
 CH8_VALIDATOR=""
 ch8_validator_setup() {
   if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
   nmaj=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
   if [ "${nmaj:-0}" -lt 22 ]; then fail "ch-8 needs Node.js 22+ (found $(node -v 2>/dev/null))"; return 1; fi
+  case "$CH8_VALIDATOR_SHA" in __SET_AT_RELEASE__|"") fail "ch-8 validator not pinned in this doctor build — update doctor.sh"; return 1 ;; esac
   CH8_VALIDATOR=$(mktemp "${TMPDIR:-/tmp}/ch8-validate.XXXXXX.mjs") || return 1
-  if ! curl -fsSL "https://raw.githubusercontent.com/vibe-code-tours/vibecode-setup/main/lib/ch8-validate.mjs" -o "$CH8_VALIDATOR"; then
-    fail "could not fetch ch-8 validator from main — check network, retry"; rm -f "$CH8_VALIDATOR"; return 1
+  if ! curl -fsSL "https://raw.githubusercontent.com/vibe-code-tours/vibecode-setup/${CH8_VALIDATOR_SHA}/lib/ch8-validate.mjs" -o "$CH8_VALIDATOR"; then
+    fail "could not fetch ch-8 validator at $CH8_VALIDATOR_SHA — check network, retry"; rm -f "$CH8_VALIDATOR"; return 1
   fi
   return 0
 }
@@ -1120,7 +1122,7 @@ if [ "$CHAPTER" = "ch-8" ]; then
       if [ -n "$BLOG_BODY" ] && [ -n "$CH8_JSON" ] && [ -n "$CH8_VALIDATOR" ]; then
         V_RC=0
         V_OUT=$(printf '%s' "$CH8_JSON" | node "$CH8_VALIDATOR" 2>/dev/null) || V_RC=$?
-        if [ "$V_RC" -eq 0 ]; then ok "blog + builder card checks pass (validator: main)"
+        if [ "$V_RC" -eq 0 ]; then ok "blog + builder card checks pass (validator $CH8_VALIDATOR_SHA)"
         elif [ "$V_RC" -eq 1 ]; then
           while IFS= read -r line; do [ -n "$line" ] && fail "$line"; done <<< "$V_OUT"; ch8_bad=1
         else fail "validator error (exit $V_RC) — retry or report"; ch8_bad=1; fi
