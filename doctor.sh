@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-07d"
+DOCTOR_VERSION="2026-12-07e"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1090,9 +1090,14 @@ if [ "$CHAPTER" = "ch-8" ]; then
       if ! ch8_validator_setup; then ch8_bad=1; fi
       GH_LC=$(printf '%s' "$GH_USER" | tr '[:upper:]' '[:lower:]')
       # Blog text pinned to the PR head SHA (not the branch name).
+      BLOG_ERR=""
       BLOG_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/$CH8_FILE?ref=$CH8_HEAD" \
-        -H "Accept: application/vnd.github.raw" 2>/dev/null || true)
-      if [ -z "$BLOG_BODY" ]; then fail "could not read blog file from PR head — retry"; ch8_bad=1; fi
+        -H "Accept: application/vnd.github.raw" 2>"${TMPDIR:-/tmp}/ch8-blog-err.$$" || true)
+      if [ -z "$BLOG_BODY" ]; then
+        BLOG_ERR=$(head -c 300 "${TMPDIR:-/tmp}/ch8-blog-err.$$" 2>/dev/null | tr '\n' ' ')
+        fail "could not read blog file from PR head — retry${BLOG_ERR:+ (gh: $BLOG_ERR)}"; ch8_bad=1
+      fi
+      rm -f "${TMPDIR:-/tmp}/ch8-blog-err.$$"
       # Filename must be exactly one blog file in the PR (no extra posts).
       n_blog=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
       [ "$n_blog" -eq 1 ] || { fail "PR adds $n_blog blog files — keep exactly one"; ch8_bad=1; }
