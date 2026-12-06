@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-06a"
+DOCTOR_VERSION="2026-12-06b"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1025,7 +1025,7 @@ fi
 
 # Validator: lib/ch8-validate.mjs fetched at a pinned commit SHA (set at release).
 # Fail closed: unset SHA or fetch failure stops ch-8 checks.
-CH8_VALIDATOR_SHA="89b7ec74620b99c32966acb83189bb3331beb340"
+CH8_VALIDATOR_SHA="e9911472e720ea25c061ea6631b26c8739bd20e2"
 CH8_VALIDATOR=""
 ch8_validator_setup() {
   if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
