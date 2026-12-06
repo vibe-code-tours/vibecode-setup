@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-07d"
+DOCTOR_VERSION="2026-12-07f"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -137,6 +137,7 @@ print_debug_bundle() {
     ch-5) echo "ch5: report:${CH5_REPORT:-?} author:${CH5_AUTHOR:-?} repo:${CH5_OWNER:-?} skill:${CH5_SKILL:-?} agent:${CH5_AGENT:-?} slides:${CH5_SLIDES:-?} feedback:${CH5_FEEDBACK:-?} live:${CH5_LIVE:-?}" ;;
     ch-6) echo "ch6: report:${CH6_REPORT:-?} author:${CH6_AUTHOR:-?} repo:${CH6_OWNER:-?} license:${CH6_LICENSE:-?} readme:${CH6_README:-?} shots:${CH6_SHOTS:-?} slides:${CH6_SLIDES:-?} issues:${CH6_ISSUES:-?} live:${CH6_LIVE:-?}" ;;
     ch-7) echo "ch7: peer:${CH7_PEER:-?} count:${CH7_PEER_COUNT:-0} own:${CH7_OWN:-none}" ;;
+    ch-8) echo "ch8: pr:${CH8_PR:-none} state:${CH8_PR_STATE:-?} file:${CH8_FILE:-none} title:${CH8_TITLE:-none} blog:${CH8_BLOG:-?}" ;;
   esac
   echo "score: ${checks_pass:-0}/${checks_total:-0}  json: ${JSON:-none}"
   echo '```'
@@ -1090,9 +1091,17 @@ if [ "$CHAPTER" = "ch-8" ]; then
       if ! ch8_validator_setup; then ch8_bad=1; fi
       GH_LC=$(printf '%s' "$GH_USER" | tr '[:upper:]' '[:lower:]')
       # Blog text pinned to the PR head SHA (not the branch name).
+      BLOG_ERR=""
       BLOG_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/$CH8_FILE?ref=$CH8_HEAD" \
-        -H "Accept: application/vnd.github.raw" 2>/dev/null || true)
-      if [ -z "$BLOG_BODY" ]; then fail "could not read blog file from PR head — retry"; ch8_bad=1; fi
+        -H "Accept: application/vnd.github.raw" 2>"${TMPDIR:-/tmp}/ch8-blog-err.$$" || true)
+      if [ -z "$BLOG_BODY" ]; then
+        BLOG_ERR=$(head -c 300 "${TMPDIR:-/tmp}/ch8-blog-err.$$" 2>/dev/null | tr '\n' ' ')
+        fail "could not read blog file from PR head — retry${BLOG_ERR:+ (gh: $BLOG_ERR)}"; ch8_bad=1
+      fi
+      rm -f "${TMPDIR:-/tmp}/ch8-blog-err.$$"
+      # Title from the blog frontmatter (report only; not a pass/fail input).
+      CH8_TITLE=$(printf '%s\n' "$BLOG_BODY" | sed -n 's/^title:[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' | head -1)
+      CH8_TITLE="${CH8_TITLE:-none}"
       # Filename must be exactly one blog file in the PR (no extra posts).
       n_blog=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
       [ "$n_blog" -eq 1 ] || { fail "PR adds $n_blog blog files — keep exactly one"; ch8_bad=1; }
