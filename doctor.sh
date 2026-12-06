@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-05u"
+DOCTOR_VERSION="2026-12-06a"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1087,8 +1087,19 @@ if [ "$CHAPTER" = "ch-8" ]; then
       # Filename must be exactly one blog file in the PR (no extra posts).
       n_blog=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
       [ "$n_blog" -eq 1 ] || { fail "PR adds $n_blog blog files — keep exactly one"; ch8_bad=1; }
-      CARD_PATH="src/content/builders/${GH_LC}.md"
-      CARD_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/$CARD_PATH?ref=$CH8_HEAD" -H "Accept: application/vnd.github.raw" 2>/dev/null || true)
+      # Card filename follows the GitHub handle's casing as typed, so find it by
+      # case-insensitive match on the PR head listing, then fetch the real path.
+      # Listing failure is fatal (fail closed); a successful listing with no match = absent card (B1).
+      CARD_LIST=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders?ref=$CH8_HEAD" --jq '.[].name' 2>/dev/null) || { fail "could not list builder cards on PR head — retry"; ch8_bad=1; CARD_LIST=""; }
+      CARD_NAME=""
+      while IFS= read -r c; do
+        [ -n "$c" ] || continue
+        if [ "$(printf %s "$c" | tr A-Z a-z)" = "${GH_LC}.md" ]; then CARD_NAME="$c"; break; fi
+      done <<< "$CARD_LIST"
+      CARD_BODY=""
+      if [ -n "$CARD_NAME" ]; then
+        CARD_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders/$CARD_NAME?ref=$CH8_HEAD" -H "Accept: application/vnd.github.raw" 2>/dev/null || true)
+      fi
       # B6 input: github values of OTHER builder cards on main, lowercased.
       # Listing/read failure is fatal (fail closed) — uniqueness cannot be proven.
       b6_list=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders?ref=$WEBSITE_BASE_CH8" --jq '.[].name' 2>/dev/null) || { fail "could not verify builder card uniqueness on main — retry"; ch8_bad=1; b6_list=""; }
