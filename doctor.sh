@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-07a"
+DOCTOR_VERSION="2026-12-07b"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -298,6 +298,11 @@ fi
 
 # ---------- 5. proxy / claude api ----------
 say "Proxy / Claude API"; hr
+# ch-8 skips this section entirely: its checks are GitHub (blog PR + builder card), so a
+# hung `claude -p` or missing proxy key must not block the submit check.
+if [ "$CHAPTER" = "ch-8" ]; then
+  say "Proxy / Claude API — skipped for ch-8 (not needed for blog submit)"; hr
+else
 # ch-2/ch-3 run on the ch-2 tier, whose proxy access is intentionally blocked.
 # The proxy probe still runs (informational) but must NOT gate submission.
 #
@@ -372,6 +377,7 @@ else
   fail "our key (proxy): $CL_PROXY_MSG"
   fail "need ONE working — fix claude login OR set VIBE_PROXY+VIBE_KEY in $KEYFILE"
 fi
+fi  # end ch-8 skip
 
 # ---------- 6. chapter-specific ----------
 CH1_PROFILE=fail; CH1_PR=""; CH1_PR_STATE=fail
