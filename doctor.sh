@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-07f"
+DOCTOR_VERSION="2026-12-07g"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1495,6 +1495,13 @@ else
       echo "analytics: $CH6_ANALYTICS"
       echo "issue_links: $CH6_ISSUE_COUNT"
       echo "screenshots: $CH6_SHOT_COUNT"
+    fi
+    if [ "$CHAPTER" = "ch-8" ]; then
+      echo "- pr url: ${CH8_PR:-none}"
+      echo "- pr state: ${CH8_PR_STATE:-?}"
+      echo "- blog file: ${CH8_FILE:-none}"
+      echo "- blog title: ${CH8_TITLE:-none}"
+      echo "- blog check: ${CH8_BLOG:-?}"
     fi
     echo "result: $([ "$ch_fail" -eq 0 ] && echo PASS || echo INCOMPLETE)"
   } > "$MD"
