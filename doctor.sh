@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-06e"
+DOCTOR_VERSION="2026-12-07a"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1103,15 +1103,31 @@ if [ "$CHAPTER" = "ch-8" ]; then
       # B6 input: github values of OTHER builder cards on main, lowercased.
       # Listing/read failure is fatal (fail closed) — uniqueness cannot be proven.
       b6_list=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders?ref=$WEBSITE_BASE_CH8" --jq '.[].name' 2>/dev/null) || { fail "could not verify builder card uniqueness on main — retry"; ch8_bad=1; b6_list=""; }
+      # Reads run in parallel (max 8 at once). Each read writes its own temp file plus a
+      # status file; any failed read stays fatal, so a partial uniqueness check is never used.
+      b6_dir=$(mktemp -d "${TMPDIR:-/tmp}/ch8-b6.XXXXXX") || { fail "could not create temp dir for uniqueness check — retry"; ch8_bad=1; b6_dir=""; }
+      b6_n=0
+      if [ -n "$b6_dir" ]; then
+        while IFS= read -r f; do
+          [ -n "$f" ] || continue
+          case "$f" in _*|*.md) ;; *) continue ;; esac
+          [ "$(printf %s "$f" | tr A-Z a-z)" = "${GH_LC}.md" ] && continue
+          b6_n=$((b6_n + 1))
+          ( gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders/$f?ref=$WEBSITE_BASE_CH8" -H "Accept: application/vnd.github.raw" > "$b6_dir/$b6_n.txt" 2>/dev/null \
+              && echo ok > "$b6_dir/$b6_n.status" || echo "$f" > "$b6_dir/$b6_n.status" ) &
+          if [ $((b6_n % 8)) -eq 0 ]; then wait; fi
+        done <<< "$b6_list"
+        wait
+      fi
       other_gh=""
-      while IFS= read -r f; do
-        [ -n "$f" ] || continue
-        case "$f" in _*|*.md) ;; *) continue ;; esac
-        [ "$(printf %s "$f" | tr A-Z a-z)" = "${GH_LC}.md" ] && continue
-        g=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders/$f?ref=$WEBSITE_BASE_CH8" -H "Accept: application/vnd.github.raw" 2>/dev/null) || { fail "could not read builder card $f on main — retry"; ch8_bad=1; continue; }
-        gg=$(printf '%s\n' "$g" | sed -n 's/^github: *//p' | head -1 | tr -d ' \r"' | tr A-Z a-z)
+      for ((i = 1; i <= b6_n; i++)); do
+        if [ "$(cat "$b6_dir/$i.status" 2>/dev/null)" != "ok" ]; then
+          fail "could not read builder card $(cat "$b6_dir/$i.status" 2>/dev/null || echo '?') on main — retry"; ch8_bad=1; continue
+        fi
+        gg=$(sed -n 's/^github: *//p' "$b6_dir/$i.txt" | head -1 | tr -d ' \r"' | tr A-Z a-z)
         [ -n "$gg" ] && other_gh="${other_gh}${gg}"$'\n'
-      done <<< "$b6_list"
+      done
+      [ -n "$b6_dir" ] && rm -rf "$b6_dir"
       # Validator input (JSON). Blog text and card text are passed via env, not argv.
       CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" CARD_TXT="$CARD_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="$other_gh" node -e '
         const env = process.env;
