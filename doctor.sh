@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-07g"
+DOCTOR_VERSION="2026-12-07h"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -299,7 +299,7 @@ fi
 
 # ---------- 5. proxy / claude api ----------
 say "Proxy / Claude API"; hr
-# ch-8 skips this section entirely: its checks are GitHub (blog PR + builder card), so a
+# ch-8 skips this section entirely: its checks are GitHub (blog PR), so a
 # hung `claude -p` or missing proxy key must not block the submit check.
 if [ "$CHAPTER" = "ch-8" ]; then
   say "Proxy / Claude API — skipped for ch-8 (not needed for blog submit)"; hr
@@ -1035,7 +1035,7 @@ fi
 
 # Validator: lib/ch8-validate.mjs fetched at a pinned commit SHA (latest validator commit; CI checks it).
 # Fail closed: unset SHA or fetch failure stops ch-8 checks.
-CH8_VALIDATOR_SHA="332d67d2817f5577025d5c6ea9b919344ddec707"
+CH8_VALIDATOR_SHA="6c70cb13169023630828ff79a3225568436b276f"
 CH8_VALIDATOR=""
 ch8_validator_setup() {
   if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
@@ -1105,30 +1105,16 @@ if [ "$CHAPTER" = "ch-8" ]; then
       # Filename must be exactly one blog file in the PR (no extra posts).
       n_blog=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
       [ "$n_blog" -eq 1 ] || { fail "PR adds $n_blog blog files — keep exactly one"; ch8_bad=1; }
-      # Card filename follows the GitHub handle's casing as typed, so find it by
-      # case-insensitive match on the PR head listing, then fetch the real path.
-      # Listing failure is fatal (fail closed); a successful listing with no match = absent card (B1).
-      CARD_LIST=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders?ref=$CH8_HEAD" --jq '.[].name' 2>/dev/null) || { fail "could not list builder cards on PR head — retry"; ch8_bad=1; CARD_LIST=""; }
-      CARD_NAME=""
-      while IFS= read -r c; do
-        [ -n "$c" ] || continue
-        if [ "$(printf %s "$c" | tr A-Z a-z)" = "${GH_LC}.md" ]; then CARD_NAME="$c"; break; fi
-      done <<< "$CARD_LIST"
-      CARD_BODY=""
-      if [ -n "$CARD_NAME" ]; then
-        CARD_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/src/content/builders/$CARD_NAME?ref=$CH8_HEAD" -H "Accept: application/vnd.github.raw" 2>/dev/null || true)
-      fi
-      # Validator input (JSON). Blog text and card text are passed via env, not argv.
-      CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" CARD_TXT="$CARD_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="" node -e '
+      # Validator input (JSON). Blog text is passed via env, not argv.
+      CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="" node -e '
         const env = process.env;
-        const card = env.CARD_TXT ? env.CARD_TXT : null;
         const others = env.OTHERS.split("\n").map((s) => s.trim()).filter(Boolean);
-        process.stdout.write(JSON.stringify({ github: env.GH_LC, filename: env.FILE_NAME, blog: env.BLOG_TXT, card, otherCardGithubs: others }));
+        process.stdout.write(JSON.stringify({ github: env.GH_LC, filename: env.FILE_NAME, blog: env.BLOG_TXT, otherCardGithubs: others }));
       ' 2>/dev/null) || { fail "could not build validator input (node)"; ch8_bad=1; CH8_JSON=""; }
       if [ -n "$BLOG_BODY" ] && [ -n "$CH8_JSON" ] && [ -n "$CH8_VALIDATOR" ]; then
         V_RC=0
         V_OUT=$(printf '%s' "$CH8_JSON" | node "$CH8_VALIDATOR" 2>/dev/null) || V_RC=$?
-        if [ "$V_RC" -eq 0 ]; then ok "blog + builder card checks pass (validator $CH8_VALIDATOR_SHA)"
+        if [ "$V_RC" -eq 0 ]; then ok "blog checks pass (validator $CH8_VALIDATOR_SHA)"
         elif [ "$V_RC" -eq 1 ]; then
           while IFS= read -r line; do [ -n "$line" ] && fail "$line"; done <<< "$V_OUT"; ch8_bad=1
         else fail "validator error (exit $V_RC) — retry or report"; ch8_bad=1; fi
