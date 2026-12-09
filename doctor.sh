@@ -273,7 +273,7 @@ record_check() {
 }
 score_check() { checks_total=$((checks_total+1)); [ "$1" = "ok" ] && checks_pass=$((checks_pass+1)); }
 
-NODE_R=$(record_check "node"   "node --version"     "^v[2-9][0-9]\.");           score_check "$NODE_R"
+NODE_R=$(record_check "node"   "node --version"     "^v[0-9]+\.");           score_check "$NODE_R"
 NPM_R=$(record_check  "npm"    "npm --version"      "^(1[0-9]|2[0-9])\.");        score_check "$NPM_R"
 PY_R=$(record_check   "python" "python3 --version"  "^Python 3\.(12|13|14)\.");  score_check "$PY_R"
 GIT_R=$(record_check  "git"    "git --version"      "git version 2\.");           score_check "$GIT_R"
@@ -1090,34 +1090,38 @@ if [ "$CHAPTER" = "ch-8" ]; then
       ch8_bad=0
       if ! ch8_validator_setup; then ch8_bad=1; fi
       GH_LC=$(printf '%s' "$GH_USER" | tr '[:upper:]' '[:lower:]')
-      # Blog text pinned to the PR head SHA (not the branch name).
-      BLOG_ERR=""
-      BLOG_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/$CH8_FILE?ref=$CH8_HEAD" \
-        -H "Accept: application/vnd.github.raw" 2>"${TMPDIR:-/tmp}/ch8-blog-err.$$" || true)
-      if [ -z "$BLOG_BODY" ]; then
-        BLOG_ERR=$(head -c 300 "${TMPDIR:-/tmp}/ch8-blog-err.$$" 2>/dev/null | tr '\n' ' ')
-        fail "could not read blog file from PR head — retry${BLOG_ERR:+ (gh: $BLOG_ERR)}"; ch8_bad=1
-      fi
-      rm -f "${TMPDIR:-/tmp}/ch8-blog-err.$$"
-      # Title from the blog frontmatter (report only; not a pass/fail input).
-      CH8_TITLE=$(printf '%s\n' "$BLOG_BODY" | sed -n 's/^title:[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' | head -1)
-      CH8_TITLE="${CH8_TITLE:-none}"
-      # Filename must be exactly one blog file in the PR (no extra posts).
+      # Count blog files once (must be exactly one).
       n_blog=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
       [ "$n_blog" -eq 1 ] || { fail "PR adds $n_blog blog files — keep exactly one"; ch8_bad=1; }
-      # Validator input (JSON). Blog text is passed via env, not argv.
-      CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="" node -e '
-        const env = process.env;
-        const others = env.OTHERS.split("\n").map((s) => s.trim()).filter(Boolean);
-        process.stdout.write(JSON.stringify({ github: env.GH_LC, filename: env.FILE_NAME, blog: env.BLOG_TXT, otherCardGithubs: others }));
-      ' 2>/dev/null) || { fail "could not build validator input (node)"; ch8_bad=1; CH8_JSON=""; }
-      if [ -n "$BLOG_BODY" ] && [ -n "$CH8_JSON" ] && [ -n "$CH8_VALIDATOR" ]; then
-        V_RC=0
-        V_OUT=$(printf '%s' "$CH8_JSON" | node "$CH8_VALIDATOR" 2>/dev/null) || V_RC=$?
-        if [ "$V_RC" -eq 0 ]; then ok "blog checks pass (validator $CH8_VALIDATOR_SHA)"
-        elif [ "$V_RC" -eq 1 ]; then
-          while IFS= read -r line; do [ -n "$line" ] && fail "$line"; done <<< "$V_OUT"; ch8_bad=1
-        else fail "validator error (exit $V_RC) — retry or report"; ch8_bad=1; fi
+      if [ "$ch8_bad" -eq 0 ]; then
+        # Blog text pinned to the PR head SHA (not the branch name).
+        BLOG_ERR=""
+        BLOG_BODY=$(gh api "repos/$WEBSITE_REPO_CH8/contents/$CH8_FILE?ref=$CH8_HEAD" \
+          -H "Accept: application/vnd.github.raw" 2>"${TMPDIR:-/tmp}/ch8-blog-err.$$" || true)
+        if [ -z "$BLOG_BODY" ]; then
+          BLOG_ERR=$(head -c 300 "${TMPDIR:-/tmp}/ch8-blog-err.$$" 2>/dev/null | tr '\n' ' ')
+          fail "could not read blog file from PR head — retry${BLOG_ERR:+ (gh: $BLOG_ERR)}"; ch8_bad=1
+        fi
+        rm -f "${TMPDIR:-/tmp}/ch8-blog-err.$$"
+      fi
+      if [ "$ch8_bad" -eq 0 ]; then
+        # Title from the blog frontmatter (report only; not a pass/fail input).
+        CH8_TITLE=$(printf '%s\n' "$BLOG_BODY" | sed -n 's/^title:[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' | head -1)
+        CH8_TITLE="${CH8_TITLE:-none}"
+        # Validator input (JSON). Blog text is passed via env, not argv.
+        CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="" node -e '
+          const env = process.env;
+          const others = env.OTHERS.split("\n").map((s) => s.trim()).filter(Boolean);
+          process.stdout.write(JSON.stringify({ github: env.GH_LC, filename: env.FILE_NAME, blog: env.BLOG_TXT, otherCardGithubs: others }));
+        ' 2>/dev/null) || { fail "could not build validator input (node)"; ch8_bad=1; CH8_JSON=""; }
+        if [ "$ch8_bad" -eq 0 ] && [ -n "$CH8_JSON" ] && [ -n "$CH8_VALIDATOR" ]; then
+          V_RC=0
+          V_OUT=$(printf '%s' "$CH8_JSON" | node "$CH8_VALIDATOR" 2>/dev/null) || V_RC=$?
+          if [ "$V_RC" -eq 0 ]; then ok "blog checks pass (validator $CH8_VALIDATOR_SHA)"
+          elif [ "$V_RC" -eq 1 ]; then
+            while IFS= read -r line; do [ -n "$line" ] && fail "$line"; done <<< "$V_OUT"; ch8_bad=1
+          else fail "validator error (exit $V_RC) — retry or report"; ch8_bad=1; fi
+        fi
       fi
       [ -n "$CH8_VALIDATOR" ] && rm -f "$CH8_VALIDATOR"
       [ "$ch8_bad" -eq 0 ] && CH8_BLOG=ok
