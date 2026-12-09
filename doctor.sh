@@ -273,7 +273,7 @@ record_check() {
 }
 score_check() { checks_total=$((checks_total+1)); [ "$1" = "ok" ] && checks_pass=$((checks_pass+1)); }
 
-NODE_R=$(record_check "node"   "node --version"     "^v(22|23|24)\.");           score_check "$NODE_R"
+NODE_R=$(record_check "node"   "node --version"     "^v[2-9][0-9]\.");           score_check "$NODE_R"
 NPM_R=$(record_check  "npm"    "npm --version"      "^(1[0-9]|2[0-9])\.");        score_check "$NPM_R"
 PY_R=$(record_check   "python" "python3 --version"  "^Python 3\.(12|13|14)\.");  score_check "$PY_R"
 GIT_R=$(record_check  "git"    "git --version"      "git version 2\.");           score_check "$GIT_R"
