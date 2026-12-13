@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-13a"
+DOCTOR_VERSION="2026-12-13b"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1035,19 +1035,186 @@ fi
 
 # Validator: lib/ch8-validate.mjs fetched at a pinned commit SHA (latest validator commit; CI checks it).
 # Fail closed: unset SHA or fetch failure stops ch-8 checks.
-CH8_VALIDATOR_SHA="1d1e2e5f7bd651c4c9cbe5a1d2a6a3c349084e5d"
+# Embedded validator (lib/ch8-validate.mjs) — sha256 checked before run.
 CH8_VALIDATOR_SHA256="b9f8b56569fe97f1628e11c433fa59f2dc6594bd2a570803be073b2068287a41"
 CH8_VALIDATOR=""
 ch8_validator_setup() {
   if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
   nmaj=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
   if [ "${nmaj:-0}" -lt 22 ]; then fail "ch-8 needs Node.js 22+ (found $(node -v 2>/dev/null))"; return 1; fi
-  case "$CH8_VALIDATOR_SHA" in __PENDING__|"") fail "ch-8 validator not pinned in this doctor build — update doctor.sh"; return 1 ;; esac
   CH8_VALIDATOR=$(mktemp "${TMPDIR:-/tmp}/ch8-validate.XXXXXX.mjs") || return 1
-  if ! curl -fsSL "https://raw.githubusercontent.com/vibe-code-tours/vibecode-setup/${CH8_VALIDATOR_SHA}/lib/ch8-validate.mjs" -o "$CH8_VALIDATOR"; then
-    fail "could not fetch ch-8 validator at $CH8_VALIDATOR_SHA — check network, retry"; rm -f "$CH8_VALIDATOR"; return 1
-  fi
-  # Integrity: refuse to run a validator whose bytes differ from the pinned hash.
+  # Validator is embedded (no runtime fetch). Written verbatim, then checksum-gated.
+  cat > "$CH8_VALIDATOR" <<'CH8_EOF'
+#!/usr/bin/env node
+// Ch-8 blog-post validator. Zero dependencies, Node 22+.
+// Rules: channels/docs/CH8_RULES.md (C1-C15 blog post). Builder card rules (B1-B6)
+// are not part of the ch-8 gate; checkCard stays exported for reference.
+// Used by: vibecode-setup/doctor.sh (fetched by pinned SHA) and the channels bot
+// (copy kept in sync by a CI diff check).
+//
+// stdin  : JSON { github, filename, blog, prCreatedAt }
+//          blog  = blog markdown text (required)
+//          prCreatedAt = PR createdAt, ISO UTC from GitHub (required for deadline)
+// stdout : one failure per line. Empty when all rules pass.
+// exit   : 0 = pass, 1 = failures, 2 = bad input.
+
+// Deadline = end of 2026-12-13 in AOE (UTC-12) = 2026-12-14 11:59 UTC.
+// Frontmatter date is self-written and only checked against DEADLINE (day).
+// The real cutoff uses the PR createdAt (GitHub server time, UTC).
+export const DEADLINE = "2026-12-13";
+export const DEADLINE_UTC = "2026-12-14T11:59:00Z";
+const MIN_CHARS = 800;
+const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const SECRETS = [
+  [/ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/, "GitHub token"],
+  [/sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9_-]{20,}/, "API key (sk-…)"],
+  [/AKIA[0-9A-Z]{16}/, "AWS access key"],
+  [/PRIVATE KEY-----/, "private key block"],
+  [/\b(api[_-]?key|token|password|secret|master[_-]?key)\s*[:=]\s*\S{8,}/i, "secret assignment"],
+];
+const PLACEHOLDER = /your name|your-/i;
+
+// Split leading frontmatter. Returns { fm: string[] | null, body: string }.
+// Strict: line 1 must be "---", a closing "---" line must exist.
+export function splitFrontmatter(text) {
+  const lines = String(text ?? "").replace(/\r\n/g, "\n").split("\n");
+  if (lines[0]?.trim() !== "---") return { fm: null, body: text ?? "" };
+  const end = lines.findIndex((l, i) => i > 0 && l.trim() === "---");
+  if (end < 0) return { fm: null, body: text ?? "" };
+  return { fm: lines.slice(1, end), body: lines.slice(end + 1).join("\n") };
+}
+
+// Parse simple `key: value` lines. Returns { map, bad } where bad = lines not key: value.
+// Flat `key: value` lines, plus indented children of an empty-valued top-level
+// key (e.g. `certs:` block). Children are opaque: not validated, not in map.
+export function parseFm(fmLines) {
+  const map = {};
+  const bad = [];
+  let parent = null;
+  for (const raw of fmLines) {
+    if (!raw.trim()) continue;
+    if (/^\s/.test(raw)) {
+      if (!parent) bad.push(raw);
+      continue;
+    }
+    const m = raw.match(/^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/);
+    if (!m) { parent = null; bad.push(raw); continue; }
+    map[m[1]] = m[2].trim();
+    parent = m[2].trim() === "" ? m[1] : null;
+  }
+  return { map, bad };
+}
+
+const unquote = (v) => (v.startsWith('"') && v.endsWith('"') && v.length >= 2 ? v.slice(1, -1) : v);
+
+// Remove fenced code blocks.
+const stripCode = (s) => s.replace(/```[\s\S]*?```/g, "");
+
+// Calendar-valid YYYY-MM-DD.
+export function validDate(d) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const t = new Date(`${d}T00:00:00Z`);
+  return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d;
+}
+
+// PR submission time must be on or before DEADLINE_UTC. prCreatedAt is GitHub's
+// createdAt (server UTC), never the student's local clock.
+export function checkPrDeadline(prCreatedAt) {
+  const t = Date.parse(String(prCreatedAt ?? ""));
+  if (Number.isNaN(t)) return ["C6 PR createdAt missing or invalid"];
+  if (t > Date.parse(DEADLINE_UTC)) return [`C6 PR submitted after deadline ${DEADLINE_UTC}`];
+  return [];
+}
+
+// Blog post rules C1-C15. Returns failure strings.
+export function checkBlog(text, github, filename) {
+  const f = [];
+  const gh = String(github ?? "").toLowerCase();
+
+  const { fm, body } = splitFrontmatter(text);
+  if (!fm) return [...f, "C2 frontmatter block missing (--- ... --- at top)"];
+  const { map, bad } = parseFm(fm);
+  if (bad.length) f.push(`C2 frontmatter line not key: value — ${bad[0].trim()}`);
+
+  if (!/^"[^"]+"$/.test(map.title ?? "") || unquote(map.title).trim() === "") f.push('C4 title: required (quoted, non-empty)');
+  const lang = unquote(map.language ?? "");
+  if (lang !== "en" && lang !== "my") f.push("C5 language: en or my");
+  const date = unquote(map.date ?? "");
+  if (!validDate(date)) f.push("C6 date: valid YYYY-MM-DD required");
+  else if (date > DEADLINE) f.push(`C6 date after deadline ${DEADLINE}`);
+  if (unquote(map.cohort ?? "") !== "1") f.push("C7 cohort: 1");
+  const tagsMatch = (map.tags ?? "").match(/^\[(.*)\]$/);
+  const tags = tagsMatch ? tagsMatch[1].split(",").map((t) => t.trim()).filter(Boolean) : [];
+  if (tags.length < 1 || tags.length > 5) f.push("C8 tags: 1-5 inline list required");
+  for (const k of ["demo", "repo"]) {
+    if (map[k] !== undefined && unquote(map[k]) !== "" && !/^https:\/\//.test(unquote(map[k])))
+      f.push(`C9 ${k}: must be https://`);
+  }
+
+  const code = stripCode(body);
+  if (!/^##\s/m.test(code)) f.push("C10 needs at least one ## section (outside code)");
+  if (/<!--/.test(code)) f.push("C11 remove template <!-- --> comments");
+  const noAuto = code.replace(/<(https?:\/\/[^>\s]+|mailto:[^>\s]+)>/g, "");
+  if (/<\/?[a-zA-Z][^>\n]*>/.test(noAuto)) f.push("C12 raw HTML not allowed");
+  if (/\]\(\s*(javascript|data):/i.test(code)) f.push("C13 unsafe link scheme");
+  for (const [re, label] of SECRETS) if (re.test(body)) f.push(`C14 possible ${label} — remove and rotate if real`);
+  const chars = code.replace(/\s+/g, "").length;
+  if (chars < MIN_CHARS) f.push(`C15 post too short (${chars} non-space chars, need ${MIN_CHARS}+)`);
+  return f;
+}
+
+// Builder card rules B1-B6. card = null means missing (B1).
+export function checkCard(card, github, otherCardGithubs = []) {
+  const gh = String(github ?? "").toLowerCase();
+  if (card == null) return [`B1 no builder card src/content/builders/${gh}.md in your PR`];
+  const f = [];
+  const { fm, body } = splitFrontmatter(card);
+  void body;
+  if (!fm) return ["B2 builder card: frontmatter missing or invalid"];
+  const { map, bad } = parseFm(fm);
+  if (bad.length) f.push(`B2 builder card frontmatter line not key: value — ${bad[0].trim()}`);
+  const name = unquote(map.name ?? "");
+  if (!name || PLACEHOLDER.test(name)) f.push("B3 builder name: put your real name");
+  const cgh = unquote(map.github ?? "");
+  if (!HANDLE.test(cgh)) f.push("B4 builder github: not a valid handle");
+  else if (cgh.toLowerCase() !== gh) f.push(`B4 builder github must be ${gh}`);
+  if (unquote(map.cohort ?? "") !== "1") f.push("B5 builder cohort: 1 required");
+  if (otherCardGithubs.map((g) => String(g).toLowerCase()).includes(gh))
+    f.push("B6 github already has a builder card on main");
+  return f;
+}
+
+// Entry: read JSON from stdin, run blog + card rules, print, exit.
+async function main() {
+  let input;
+  try {
+    const raw = await new Promise((resolve, reject) => {
+      let d = "";
+      process.stdin.setEncoding("utf8");
+      process.stdin.on("data", (c) => (d += c));
+      process.stdin.on("end", () => resolve(d));
+      process.stdin.on("error", reject);
+    });
+    input = JSON.parse(raw);
+  } catch (e) {
+    process.stderr.write(`bad input: ${e.message}\n`);
+    process.exit(2);
+  }
+  if (typeof input?.github !== "string" || typeof input?.filename !== "string" || typeof input?.blog !== "string") {
+    process.stderr.write("bad input: need github, filename, blog (strings)\n");
+    process.exit(2);
+  }
+  // Gate = blog only (C1-C15) + PR deadline. Builder card rules are not part of the ch-8 gate.
+  const failures = [
+    ...checkPrDeadline(input.prCreatedAt),
+    ...checkBlog(input.blog, input.github, input.filename),
+  ];
+  for (const f of failures) process.stdout.write(`${f}\n`);
+  process.exit(failures.length ? 1 : 0);
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) main();
+CH8_EOF
   if ! printf '%s  %s\n' "$CH8_VALIDATOR_SHA256" "$CH8_VALIDATOR" | sha256sum -c --status 2>/dev/null; then
     fail "ch-8 validator checksum mismatch — refusing to run"; rm -f "$CH8_VALIDATOR"; return 1
   fi
@@ -1121,7 +1288,7 @@ if [ "$CHAPTER" = "ch-8" ]; then
       if [ -n "$BLOG_BODY" ] && [ -n "$CH8_JSON" ] && [ -n "$CH8_VALIDATOR" ]; then
         V_RC=0
         V_OUT=$(printf '%s' "$CH8_JSON" | node "$CH8_VALIDATOR" 2>/dev/null) || V_RC=$?
-        if [ "$V_RC" -eq 0 ]; then ok "blog checks pass (validator $CH8_VALIDATOR_SHA)"
+        if [ "$V_RC" -eq 0 ]; then ok "blog checks pass (validator sha256 ${CH8_VALIDATOR_SHA256:0:12})"
         elif [ "$V_RC" -eq 1 ]; then
           while IFS= read -r line; do [ -n "$line" ] && fail "$line"; done <<< "$V_OUT"; ch8_bad=1
         else fail "validator error (exit $V_RC) — retry or report"; ch8_bad=1; fi
