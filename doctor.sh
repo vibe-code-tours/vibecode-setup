@@ -1035,16 +1035,21 @@ fi
 
 # Validator: lib/ch8-validate.mjs fetched at a pinned commit SHA (latest validator commit; CI checks it).
 # Fail closed: unset SHA or fetch failure stops ch-8 checks.
-CH8_VALIDATOR_SHA="e215927"
+CH8_VALIDATOR_SHA="e2159278d271d65aa45255f02f4037e841a76fa4"
+CH8_VALIDATOR_SHA256="b8712da27da77c77485c80734028855695bc72ff8f849d99823918bc60fc5096"
 CH8_VALIDATOR=""
 ch8_validator_setup() {
   if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
   nmaj=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
   if [ "${nmaj:-0}" -lt 22 ]; then fail "ch-8 needs Node.js 22+ (found $(node -v 2>/dev/null))"; return 1; fi
-  case "$CH8_VALIDATOR_SHA" in __SET_AT_RELEASE__|"") fail "ch-8 validator not pinned in this doctor build — update doctor.sh"; return 1 ;; esac
+  case "$CH8_VALIDATOR_SHA" in __PENDING__|"") fail "ch-8 validator not pinned in this doctor build — update doctor.sh"; return 1 ;; esac
   CH8_VALIDATOR=$(mktemp "${TMPDIR:-/tmp}/ch8-validate.XXXXXX.mjs") || return 1
   if ! curl -fsSL "https://raw.githubusercontent.com/vibe-code-tours/vibecode-setup/${CH8_VALIDATOR_SHA}/lib/ch8-validate.mjs" -o "$CH8_VALIDATOR"; then
     fail "could not fetch ch-8 validator at $CH8_VALIDATOR_SHA — check network, retry"; rm -f "$CH8_VALIDATOR"; return 1
+  fi
+  # Integrity: refuse to run a validator whose bytes differ from the pinned hash.
+  if ! printf '%s  %s\n' "$CH8_VALIDATOR_SHA256" "$CH8_VALIDATOR" | sha256sum -c --status 2>/dev/null; then
+    fail "ch-8 validator checksum mismatch — refusing to run"; rm -f "$CH8_VALIDATOR"; return 1
   fi
   return 0
 }
