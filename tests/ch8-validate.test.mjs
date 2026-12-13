@@ -72,3 +72,23 @@ test("real PR 434 card fixture passes", () => {
   assert.ok(fm(txt));
   assert.deepEqual(checkCard(txt, "wint-theingi-aung", []), []);
 });
+
+import { checkPrDeadline, DEADLINE_UTC } from "../lib/ch8-validate.mjs";
+
+test("deadline is end of 2026-12-13 AOE (UTC-12) = 2026-12-14T11:59Z", () => {
+  assert.equal(DEADLINE_UTC, "2026-12-14T11:59:00Z");
+});
+
+test("PR created before deadline passes", () => {
+  assert.deepEqual(checkPrDeadline("2026-12-14T11:58:59Z"), []);
+});
+
+test("PR created after deadline fails C6", () => {
+  const f = checkPrDeadline("2026-12-14T12:00:00Z");
+  assert.ok(f.some((x) => x.startsWith("C6")), JSON.stringify(f));
+});
+
+test("missing or invalid PR timestamp is a failure", () => {
+  assert.ok(checkPrDeadline(undefined).length > 0);
+  assert.ok(checkPrDeadline("not-a-date").length > 0);
+});
