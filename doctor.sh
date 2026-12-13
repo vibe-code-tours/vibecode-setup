@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-07h"
+DOCTOR_VERSION="2026-12-13a"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1035,7 +1035,7 @@ fi
 
 # Validator: lib/ch8-validate.mjs fetched at a pinned commit SHA (latest validator commit; CI checks it).
 # Fail closed: unset SHA or fetch failure stops ch-8 checks.
-CH8_VALIDATOR_SHA="6c70cb13169023630828ff79a3225568436b276f"
+CH8_VALIDATOR_SHA="__PENDING__"
 CH8_VALIDATOR=""
 ch8_validator_setup() {
   if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
@@ -1106,10 +1106,12 @@ if [ "$CHAPTER" = "ch-8" ]; then
       n_blog=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
       [ "$n_blog" -eq 1 ] || { fail "PR adds $n_blog blog files — keep exactly one"; ch8_bad=1; }
       # Validator input (JSON). Blog text is passed via env, not argv.
-      CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="" node -e '
+      # PR createdAt (GitHub server UTC) drives the deadline, not the student clock.
+      CH8_CREATED=$(gh pr view "$PR_NUM" -R "$WEBSITE_REPO_CH8" --json createdAt --jq '.createdAt' 2>/dev/null || true)
+      CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="" PR_CREATED="$CH8_CREATED" node -e '
         const env = process.env;
         const others = env.OTHERS.split("\n").map((s) => s.trim()).filter(Boolean);
-        process.stdout.write(JSON.stringify({ github: env.GH_LC, filename: env.FILE_NAME, blog: env.BLOG_TXT, otherCardGithubs: others }));
+        process.stdout.write(JSON.stringify({ github: env.GH_LC, filename: env.FILE_NAME, blog: env.BLOG_TXT, otherCardGithubs: others, prCreatedAt: env.PR_CREATED }));
       ' 2>/dev/null) || { fail "could not build validator input (node)"; ch8_bad=1; CH8_JSON=""; }
       if [ -n "$BLOG_BODY" ] && [ -n "$CH8_JSON" ] && [ -n "$CH8_VALIDATOR" ]; then
         V_RC=0
