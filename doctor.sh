@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-13b"
+DOCTOR_VERSION="2026-12-15a"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1036,7 +1036,7 @@ fi
 # Validator: lib/ch8-validate.mjs fetched at a pinned commit SHA (latest validator commit; CI checks it).
 # Fail closed: unset SHA or fetch failure stops ch-8 checks.
 # Embedded validator (lib/ch8-validate.mjs) — sha256 checked before run.
-CH8_VALIDATOR_SHA256="b9f8b56569fe97f1628e11c433fa59f2dc6594bd2a570803be073b2068287a41"
+CH8_VALIDATOR_SHA256="7cd30dc3287e062693ac41e3a8fa6754a140dc0d8a1ff844d5fe9d062f149838"
 CH8_VALIDATOR=""
 ch8_validator_setup() {
   if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
@@ -1049,20 +1049,27 @@ ch8_validator_setup() {
 // Ch-8 blog-post validator. Zero dependencies, Node 22+.
 // Rules: channels/docs/CH8_RULES.md (C1-C15 blog post). Builder card rules (B1-B6)
 // are not part of the ch-8 gate; checkCard stays exported for reference.
-// Used by: vibecode-setup/doctor.sh (fetched by pinned SHA) and the channels bot
+// Used by: vibecode-setup/doctor.sh (embedded copy, sha256-pinned) and the channels bot
 // (copy kept in sync by a CI diff check).
 //
 // stdin  : JSON { github, filename, blog, prCreatedAt }
 //          blog  = blog markdown text (required)
-//          prCreatedAt = PR createdAt, ISO UTC from GitHub (required for deadline)
-// stdout : one failure per line. Empty when all rules pass.
-// exit   : 0 = pass, 1 = failures, 2 = bad input.
+//          prCreatedAt = createdAt of the student's EARLIEST qualifying PR,
+//                        ISO UTC from GitHub (required for deadline)
+// stdout : one failure per line. Empty when all rules pass on time.
+//          Exactly "LATE" (exit 0) when all rules pass inside the late window.
+// exit   : 0 = pass (stdout LATE = late), 1 = failures, 2 = bad input.
 
-// Deadline = end of 2026-12-13 in AOE (UTC-12) = 2026-12-14 11:59 UTC.
-// Frontmatter date is self-written and only checked against DEADLINE (day).
-// The real cutoff uses the PR createdAt (GitHub server time, UTC).
+// On time = end of 2026-12-13 in AOE (UTC-12) = 2026-12-14 11:59 UTC.
+// Late window = end of 2026-12-20 in AOE = 2026-12-21 11:59 UTC. After that: closed.
+// Frontmatter date is self-written and only checked against the day limit
+// (DEADLINE, or LATE_DEADLINE in the late window).
+// The real cutoff uses the PR createdAt (GitHub server time, UTC); a PR at
+// exactly a cutoff instant is inside that window.
 export const DEADLINE = "2026-12-13";
 export const DEADLINE_UTC = "2026-12-14T11:59:00Z";
+export const LATE_DEADLINE = "2026-12-20";
+export const LATE_DEADLINE_UTC = "2026-12-21T11:59:00Z";
 const MIN_CHARS = 800;
 const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const SECRETS = [
@@ -1117,17 +1124,26 @@ export function validDate(d) {
   return !Number.isNaN(t.getTime()) && t.toISOString().slice(0, 10) === d;
 }
 
-// PR submission time must be on or before DEADLINE_UTC. prCreatedAt is GitHub's
-// createdAt (server UTC), never the student's local clock.
-export function checkPrDeadline(prCreatedAt) {
+// Classify the earliest qualifying PR's createdAt (GitHub server UTC, never the
+// student's local clock): "ontime" | "late" | "closed" | "invalid".
+export function ch8Timing(prCreatedAt) {
   const t = Date.parse(String(prCreatedAt ?? ""));
-  if (Number.isNaN(t)) return ["C6 PR createdAt missing or invalid"];
-  if (t > Date.parse(DEADLINE_UTC)) return [`C6 PR submitted after deadline ${DEADLINE_UTC}`];
+  if (Number.isNaN(t)) return "invalid";
+  if (t <= Date.parse(DEADLINE_UTC)) return "ontime";
+  if (t <= Date.parse(LATE_DEADLINE_UTC)) return "late";
+  return "closed";
+}
+
+// Failures for the PR timestamp. Empty for ontime and late.
+export function checkPrDeadline(prCreatedAt) {
+  const timing = ch8Timing(prCreatedAt);
+  if (timing === "invalid") return ["C6 PR createdAt missing or invalid"];
+  if (timing === "closed") return [`C6 submissions closed ${LATE_DEADLINE_UTC}`];
   return [];
 }
 
 // Blog post rules C1-C15. Returns failure strings.
-export function checkBlog(text, github, filename) {
+export function checkBlog(text, github, filename, opts = {}) {
   const f = [];
   const gh = String(github ?? "").toLowerCase();
 
@@ -1141,7 +1157,10 @@ export function checkBlog(text, github, filename) {
   if (lang !== "en" && lang !== "my") f.push("C5 language: en or my");
   const date = unquote(map.date ?? "");
   if (!validDate(date)) f.push("C6 date: valid YYYY-MM-DD required");
-  else if (date > DEADLINE) f.push(`C6 date after deadline ${DEADLINE}`);
+  else {
+    const limit = opts.late ? LATE_DEADLINE : DEADLINE;
+    if (date > limit) f.push(`C6 date after deadline ${limit}`);
+  }
   if (unquote(map.cohort ?? "") !== "1") f.push("C7 cohort: 1");
   const tagsMatch = (map.tags ?? "").match(/^\[(.*)\]$/);
   const tags = tagsMatch ? tagsMatch[1].split(",").map((t) => t.trim()).filter(Boolean) : [];
@@ -1205,11 +1224,13 @@ async function main() {
     process.exit(2);
   }
   // Gate = blog only (C1-C15) + PR deadline. Builder card rules are not part of the ch-8 gate.
+  const late = ch8Timing(input.prCreatedAt) === "late";
   const failures = [
     ...checkPrDeadline(input.prCreatedAt),
-    ...checkBlog(input.blog, input.github, input.filename),
+    ...checkBlog(input.blog, input.github, input.filename, { late }),
   ];
   for (const f of failures) process.stdout.write(`${f}\n`);
+  if (!failures.length && late) process.stdout.write("LATE\n");
   process.exit(failures.length ? 1 : 0);
 }
 
@@ -1235,20 +1256,25 @@ if [ "$CHAPTER" = "ch-8" ]; then
     # Candidate PRs by this student on the site repo, base must be main.
     # PR must come from the student's own fork (<GH_USER>/vibe-code-tours.github.io), branch = head.
     CH8_CANDS=$(gh pr list -R "$WEBSITE_REPO_CH8" --author "$GH_USER" --state all --limit 100 \
-      --base "$WEBSITE_BASE_CH8" --json number,url,state,headRefName,headRefOid,headRepositoryOwner,headRepository \
-      --jq ".[] | select(.headRepositoryOwner.login==\"$GH_USER\") | select(.headRepository.name==\"vibe-code-tours.github.io\") | \"\(.number)\t\(.url)\t\(.state)\t\(.headRefOid)\"" 2>/dev/null || true)
+      --base "$WEBSITE_BASE_CH8" --json number,url,state,createdAt,headRefName,headRefOid,headRepositoryOwner,headRepository \
+      --jq ".[] | select(.headRepositoryOwner.login==\"$GH_USER\") | select(.headRepository.name==\"vibe-code-tours.github.io\") | \"\(.number)\t\(.url)\t\(.state)\t\(.headRefOid)\t\(.createdAt)\"" 2>/dev/null || true)
     PR_NUM=""
     if [ -z "$CH8_CANDS" ]; then
       fail "no PR from your fork ($GH_USER/vibe-code-tours.github.io, branch → $WEBSITE_BASE_CH8) — open PR from your fork, then re-run"
     else
-      # Pick the first candidate whose files contain a blog post named <github>-<slug>.md
-      while IFS=$'\t' read -r num url state head; do
+      # Qualifying PR = not CLOSED, exactly one non-_ blog file. Newest (list order) supplies
+      # file/head/state; the EARLIEST createdAt decides on-time vs late. Same rule as the bot.
+      CH8_EARLIEST=""; CH8_FILES=""
+      while IFS=$'\t' read -r num url state head created; do
         [ -z "$num" ] && continue
-        files=$(gh pr view "$num" -R "$WEBSITE_REPO_CH8" --json files --jq '.files[].path' 2>/dev/null || true)
-        n_hit=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
-        hit=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -v "/_" | head -1 || true)
-        # Same rule as bot: skip PRs without exactly one blog file; newest qualifying wins.
-        if [ "${n_hit:-0}" -eq 1 ] && [ -n "$hit" ]; then PR_NUM="$num"; CH8_PR="$url"; CH8_FILE="$hit"; CH8_HEAD="$head"; CH8_STATE="$state"; break; fi
+        [ "$state" = "CLOSED" ] && continue
+        pr_files=$(gh pr view "$num" -R "$WEBSITE_REPO_CH8" --json files --jq '.files[].path' 2>/dev/null || true)
+        n_hit=$(printf '%s\n' "$pr_files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
+        hit=$(printf '%s\n' "$pr_files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -v "/_" | head -1 || true)
+        if [ "${n_hit:-0}" -eq 1 ] && [ -n "$hit" ]; then
+          if [ -z "$PR_NUM" ]; then PR_NUM="$num"; CH8_PR="$url"; CH8_FILE="$hit"; CH8_HEAD="$head"; CH8_STATE="$state"; CH8_FILES="$pr_files"; fi
+          if [ -z "$CH8_EARLIEST" ] || [[ "$created" < "$CH8_EARLIEST" ]]; then CH8_EARLIEST="$created"; fi
+        fi
       done <<< "$CH8_CANDS"
       if [ -z "$PR_NUM" ]; then
         fail "none of your PRs adds src/content/blog/<file>.md — check the branch/PR"
@@ -1275,11 +1301,11 @@ if [ "$CHAPTER" = "ch-8" ]; then
       CH8_TITLE=$(printf '%s\n' "$BLOG_BODY" | sed -n 's/^title:[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' | head -1)
       CH8_TITLE="${CH8_TITLE:-none}"
       # Filename must be exactly one blog file in the PR (no extra posts).
-      n_blog=$(printf '%s\n' "$files" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
+      n_blog=$(printf '%s\n' "$CH8_FILES" | grep -E "^src/content/blog/[^/]+\.md$" | grep -vc '/_' || true)
       [ "$n_blog" -eq 1 ] || { fail "PR adds $n_blog blog files — keep exactly one"; ch8_bad=1; }
       # Validator input (JSON). Blog text is passed via env, not argv.
-      # PR createdAt (GitHub server UTC) drives the deadline, not the student clock.
-      CH8_CREATED=$(gh pr view "$PR_NUM" -R "$WEBSITE_REPO_CH8" --json createdAt --jq '.createdAt' 2>/dev/null || true)
+      # Earliest qualifying PR createdAt (GitHub server UTC) drives the deadline, not the student clock.
+      CH8_CREATED="$CH8_EARLIEST"
       CH8_JSON=$(GH_LC="$GH_LC" BLOG_TXT="$BLOG_BODY" FILE_NAME="$(basename "$CH8_FILE")" OTHERS="" PR_CREATED="$CH8_CREATED" node -e '
         const env = process.env;
         const others = env.OTHERS.split("\n").map((s) => s.trim()).filter(Boolean);
@@ -1288,7 +1314,9 @@ if [ "$CHAPTER" = "ch-8" ]; then
       if [ -n "$BLOG_BODY" ] && [ -n "$CH8_JSON" ] && [ -n "$CH8_VALIDATOR" ]; then
         V_RC=0
         V_OUT=$(printf '%s' "$CH8_JSON" | node "$CH8_VALIDATOR" 2>/dev/null) || V_RC=$?
-        if [ "$V_RC" -eq 0 ]; then ok "blog checks pass (validator sha256 ${CH8_VALIDATOR_SHA256:0:12})"
+        if [ "$V_RC" -eq 0 ]; then
+          ok "blog checks pass (validator sha256 ${CH8_VALIDATOR_SHA256:0:12})"
+          if [ "$V_OUT" = "LATE" ]; then warn "late submission (accepted): ch-8 will be marked late"; fi
         elif [ "$V_RC" -eq 1 ]; then
           while IFS= read -r line; do [ -n "$line" ] && fail "$line"; done <<< "$V_OUT"; ch8_bad=1
         else fail "validator error (exit $V_RC) — retry or report"; ch8_bad=1; fi
