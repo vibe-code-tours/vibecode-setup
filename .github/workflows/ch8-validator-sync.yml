@@ -1,6 +1,6 @@
 name: ch-8 validator sync
 
-# Gate: the validator pinned by doctor.sh (CH8_VALIDATOR_SHA) must equal
+# Gate: the validator embedded in doctor.sh (and its CH8_VALIDATOR_SHA256 pin) must equal
 # lib/ch8-validate.mjs in this repo, and the bot copy in vibecode-channels
 # (src/ch8-validate.mjs) must equal it too. Any drift fails the build.
 
@@ -23,18 +23,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: pinned validator equals repo copy
+      - name: embedded validator and pin equal repo copy
         shell: bash
         run: |
-          pin=$(grep -m1 '^CH8_VALIDATOR_SHA=' doctor.sh | cut -d'"' -f2)
-          case "$pin" in
-            __SET_AT_RELEASE__|"") echo "::error file=doctor.sh::CH8_VALIDATOR_SHA not pinned"; exit 1 ;;
-          esac
-          git cat-file -e "$pin^{commit}" 2>/dev/null || { echo "::error::pinned SHA $pin not in this repo"; exit 1; }
-          if ! git show "$pin:lib/ch8-validate.mjs" | cmp -s - lib/ch8-validate.mjs; then
-            echo "::error file=doctor.sh::pinned $pin lib/ch8-validate.mjs differs from HEAD copy — update the pin when adopting a fix"; exit 1
-          fi
-          echo "pin $pin matches repo copy"
+          pin=$(grep -m1 '^CH8_VALIDATOR_SHA256=' doctor.sh | cut -d'"' -f2)
+          [ -n "$pin" ] || { echo "::error file=doctor.sh::CH8_VALIDATOR_SHA256 not set"; exit 1; }
+          lib=$(sha256sum lib/ch8-validate.mjs | cut -d' ' -f1)
+          emb=$(awk "/<<'CH8_EOF'/{f=1;next}/^CH8_EOF\$/{f=0}f" doctor.sh | sha256sum | cut -d' ' -f1)
+          [ "$pin" = "$lib" ] || { echo "::error file=doctor.sh::CH8_VALIDATOR_SHA256 ($pin) != lib/ch8-validate.mjs ($lib)"; exit 1; }
+          [ "$emb" = "$lib" ] || { echo "::error file=doctor.sh::embedded validator ($emb) != lib/ch8-validate.mjs ($lib)"; exit 1; }
+          echo "embedded validator and pin match repo copy"
 
       - name: bot copy equals repo copy
         shell: bash

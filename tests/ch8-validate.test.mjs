@@ -83,12 +83,78 @@ test("PR created before deadline passes", () => {
   assert.deepEqual(checkPrDeadline("2026-12-14T11:58:59Z"), []);
 });
 
-test("PR created after deadline fails C6", () => {
-  const f = checkPrDeadline("2026-12-14T12:00:00Z");
-  assert.ok(f.some((x) => x.startsWith("C6")), JSON.stringify(f));
+test("PR in late window passes checkPrDeadline", () => {
+  assert.deepEqual(checkPrDeadline("2026-12-14T12:00:00Z"), []);
+  assert.deepEqual(checkPrDeadline("2026-12-21T11:59:00Z"), []);
+});
+
+test("PR after late window fails C6 closed", () => {
+  assert.deepEqual(checkPrDeadline("2026-12-21T11:59:01Z"), ["C6 submissions closed 2026-12-21T11:59:00Z"]);
 });
 
 test("missing or invalid PR timestamp is a failure", () => {
   assert.ok(checkPrDeadline(undefined).length > 0);
   assert.ok(checkPrDeadline("not-a-date").length > 0);
+});
+
+import { spawnSync } from "node:child_process";
+import { ch8Timing, checkBlog, LATE_DEADLINE, LATE_DEADLINE_UTC } from "../lib/ch8-validate.mjs";
+
+test("late constants", () => {
+  assert.equal(LATE_DEADLINE, "2026-12-20");
+  assert.equal(LATE_DEADLINE_UTC, "2026-12-21T11:59:00Z");
+});
+
+test("ch8Timing boundaries", () => {
+  assert.equal(ch8Timing("2026-12-14T11:59:00Z"), "ontime");
+  assert.equal(ch8Timing("2026-12-14T11:59:01Z"), "late");
+  assert.equal(ch8Timing("2026-12-21T11:59:00Z"), "late");
+  assert.equal(ch8Timing("2026-12-21T11:59:01Z"), "closed");
+  assert.equal(ch8Timing(undefined), "invalid");
+  assert.equal(ch8Timing("x"), "invalid");
+});
+
+const post = (date) => [
+  "---", 'title: "T"', "language: en", `date: ${date}`, "cohort: 1", "tags: [a]", "---",
+  "## Section", "word ".repeat(400),
+].join("\n");
+
+test("checkBlog late accepts 2026-12-20, rejects 2026-12-21", () => {
+  assert.deepEqual(checkBlog(post("2026-12-20"), "x", "x-a.md", { late: true }), []);
+  const f = checkBlog(post("2026-12-21"), "x", "x-a.md", { late: true });
+  assert.ok(f.includes("C6 date after deadline 2026-12-20"), JSON.stringify(f));
+});
+
+test("checkBlog on time keeps 2026-12-13 limit", () => {
+  assert.deepEqual(checkBlog(post("2026-12-13"), "x", "x-a.md"), []);
+  assert.deepEqual(checkBlog(post("2026-12-14"), "x", "x-a.md"), ["C6 date after deadline 2026-12-13"]);
+});
+
+const cli = (date, prCreatedAt) => spawnSync("node", [new URL("../lib/ch8-validate.mjs", import.meta.url).pathname], {
+  input: JSON.stringify({ github: "x", filename: "x-a.md", blog: post(date), prCreatedAt }),
+  encoding: "utf8",
+});
+
+test("CLI: late PR + valid post prints LATE, exit 0", () => {
+  const r = cli("2026-12-20", "2026-12-15T00:00:00Z");
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, "LATE\n");
+});
+
+test("CLI: on-time prints nothing, exit 0", () => {
+  const r = cli("2026-12-13", "2026-12-14T11:59:00Z");
+  assert.equal(r.status, 0);
+  assert.equal(r.stdout, "");
+});
+
+test("CLI: closed PR fails", () => {
+  const r = cli("2026-12-20", "2026-12-22T00:00:00Z");
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /C6 submissions closed 2026-12-21T11:59:00Z/);
+});
+
+test("CLI: late PR with bad post prints failures, not LATE", () => {
+  const r = cli("2026-12-21", "2026-12-15T00:00:00Z");
+  assert.equal(r.status, 1);
+  assert.doesNotMatch(r.stdout, /LATE\n/);
 });
