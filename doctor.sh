@@ -1043,6 +1043,13 @@ ch8_validator_setup() {
   nmaj=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
   if [ "${nmaj:-0}" -lt 22 ]; then fail "ch-8 needs Node.js 22+ (found $(node -v 2>/dev/null))"; return 1; fi
   CH8_VALIDATOR=$(mktemp "${TMPDIR:-/tmp}/ch8-validate.XXXXXX.mjs") || return 1
+  # Resolve the temp path to its physical form: on macOS $TMPDIR is a symlink
+  # (/var -> /private/var), and the validator's `import.meta.url === file://argv[1]`
+  # guard compares Node's canonical URL against argv[1] — passing the mktemp path
+  # makes the guard false, main() never runs, and node exits 0 with no output
+  # (a silent pass that validates nothing).
+  CH8_VDIR=$(cd "$(dirname "$CH8_VALIDATOR")" && pwd -P) || return 1
+  CH8_VALIDATOR="$CH8_VDIR/$(basename "$CH8_VALIDATOR")"
   # Validator is embedded (no runtime fetch). Written verbatim, then checksum-gated.
   cat > "$CH8_VALIDATOR" <<'CH8_EOF'
 #!/usr/bin/env node
