@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-15a"
+DOCTOR_VERSION="2026-12-16a"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1236,7 +1236,11 @@ async function main() {
 
 if (import.meta.url === `file://${process.argv[1]}`) main();
 CH8_EOF
-  if ! printf '%s  %s\n' "$CH8_VALIDATOR_SHA256" "$CH8_VALIDATOR" | sha256sum -c --status 2>/dev/null; then
+  # Hash the file and compare — do not pipe the checksum line into `sha256sum -c`:
+  # GNU coreutils reads its list from stdin, Darwin's sha256sum rejects stdin with
+  # a usage error, so the piped form fails closed on macOS.
+  CH8_EMB_SHA=$(sha256sum "$CH8_VALIDATOR" 2>/dev/null | awk '{print $1}')
+  if [ "$CH8_EMB_SHA" != "$CH8_VALIDATOR_SHA256" ]; then
     fail "ch-8 validator checksum mismatch — refusing to run"; rm -f "$CH8_VALIDATOR"; return 1
   fi
   return 0
