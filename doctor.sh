@@ -39,7 +39,7 @@
 set -u
 
 # version stamp — bump on every doctor.sh change (helps users + mentors debug which build is running)
-DOCTOR_VERSION="2026-12-15a"
+DOCTOR_VERSION="2026-12-18a"
 
 # ---------- 0. self-update ----------
 # doctor.sh updates itself from main so chapter checks can change mid-cohort.
@@ -1038,11 +1038,13 @@ fi
 # Embedded validator (lib/ch8-validate.mjs) — sha256 checked before run.
 CH8_VALIDATOR_SHA256="7cd30dc3287e062693ac41e3a8fa6754a140dc0d8a1ff844d5fe9d062f149838"
 CH8_VALIDATOR=""
+CH8_TMPDIR=""
 ch8_validator_setup() {
   if ! command -v node >/dev/null 2>&1; then fail "ch-8 needs Node.js 22+ (node not found)"; return 1; fi
   nmaj=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
   if [ "${nmaj:-0}" -lt 22 ]; then fail "ch-8 needs Node.js 22+ (found $(node -v 2>/dev/null))"; return 1; fi
-  CH8_VALIDATOR=$(mktemp "${TMPDIR:-/tmp}/ch8-validate.XXXXXX.mjs") || return 1
+  CH8_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/ch8-validate.XXXXXX") || return 1
+  CH8_VALIDATOR="$CH8_TMPDIR/ch8-validate.mjs"
   # Validator is embedded (no runtime fetch). Written verbatim, then checksum-gated.
   cat > "$CH8_VALIDATOR" <<'CH8_EOF'
 #!/usr/bin/env node
@@ -1236,8 +1238,11 @@ async function main() {
 
 if (import.meta.url === `file://${process.argv[1]}`) main();
 CH8_EOF
-  if ! printf '%s  %s\n' "$CH8_VALIDATOR_SHA256" "$CH8_VALIDATOR" | sha256sum -c --status 2>/dev/null; then
-    fail "ch-8 validator checksum mismatch — refusing to run"; rm -f "$CH8_VALIDATOR"; return 1
+  # Portable hash (macOS has no sha256sum): node is already required; CR stripped so CRLF checkouts match.
+  ch8_got=$(node -e 'const c=require("crypto"),f=require("fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1],"utf8").replace(/\r/g,"")).digest("hex"))' "$CH8_VALIDATOR" 2>/dev/null || true)
+  if [ "$ch8_got" != "$CH8_VALIDATOR_SHA256" ]; then
+    fail "ch-8 validator checksum mismatch — refusing to run (expected ${CH8_VALIDATOR_SHA256:0:12}…, got ${ch8_got:0:12}…)"
+    rm -rf "$CH8_TMPDIR"; CH8_VALIDATOR=""; return 1
   fi
   return 0
 }
@@ -1321,7 +1326,7 @@ if [ "$CHAPTER" = "ch-8" ]; then
           while IFS= read -r line; do [ -n "$line" ] && fail "$line"; done <<< "$V_OUT"; ch8_bad=1
         else fail "validator error (exit $V_RC) — retry or report"; ch8_bad=1; fi
       fi
-      [ -n "$CH8_VALIDATOR" ] && rm -f "$CH8_VALIDATOR"
+      [ -n "$CH8_TMPDIR" ] && rm -rf "$CH8_TMPDIR"
       [ "$ch8_bad" -eq 0 ] && CH8_BLOG=ok
     fi
   fi
